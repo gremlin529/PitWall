@@ -19,6 +19,8 @@ internal sealed class TrackMap : Control
     private static readonly IBrush GroundBrush = new SolidColorBrush(Color.FromArgb(72, 255, 255, 255));
     private static readonly IPen PostPen = new Pen(new SolidColorBrush(Color.FromArgb(42, 255, 255, 255)), 1);
     private static readonly IPen MarkerPen = new Pen(Brushes.White, 1);
+    private static readonly IPen SelectedSectionPen = new Pen(new SolidColorBrush(Color.FromRgb(255, 215, 64)), 6,
+        null, PenLineCap.Round, PenLineJoin.Round);
     private static readonly IPen[] ElevationPens = Enumerable.Range(0, 32)
         .Select(index => CreateElevationPen(index / 31d))
         .ToArray();
@@ -42,6 +44,8 @@ internal sealed class TrackMap : Control
     private IReadOnlyList<TrackPoint> _meanlinePoints = [];
     private TrackSegmentMap? _segmentMap;
     private double _cursorDistanceM = double.NaN;
+    private double _visibleDistanceStartM;
+    private double _visibleDistanceEndM = double.NaN;
     private List<Action<DrawingContext>>? _cachedStatic;
     private Size _cachedSize;
     private IReadOnlyList<IReadOnlyList<ProjectedTrackPoint>> _projectedTraces = [];
@@ -50,6 +54,8 @@ internal sealed class TrackMap : Control
     private double _orbitYawDegrees;
     private double _orbitPitchDegrees = DefaultOverviewPitchDegrees;
     private Point? _orbitDragPosition;
+    private double _mapZoom = 1;
+    private Vector _mapPan;
     private bool _attached;
 
     public TrackMap()
@@ -123,6 +129,13 @@ internal sealed class TrackMap : Control
         }
     }
 
+    public void SetVisibleDistanceRange(double startM, double endM)
+    {
+        _visibleDistanceStartM = startM;
+        _visibleDistanceEndM = endM;
+        InvalidateVisual();
+    }
+
     private void Invalidate()
     {
         _cachedStatic = null;
@@ -175,43 +188,105 @@ internal sealed class TrackMap : Control
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
-        if (!Enable3DOverview || _meanlinePoints.Count < 2 || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        var properties = e.GetCurrentPoint(this).Properties;
+        if (properties.IsRightButtonPressed && _meanlinePoints.Count > 1)
         {
-            return;
-        }
-
-        if (e.ClickCount == 2)
-        {
-            ResumeOverviewAnimation();
+            Enable3DOverview = true;
+            if (!_manualOrbit)
+            {
+                _orbitYawDegrees = AnimatedYawDegrees();
+                _manualOrbit = true;
+                UpdateOverviewTimer();
+            }
+            _orbitIdleTimer.Stop();
+            _orbitDragPosition = e.GetPosition(this);
+            e.Pointer.Capture(this);
+            Cursor = new Cursor(StandardCursorType.SizeAll);
             e.Handled = true;
             return;
         }
 
-        if (!_manualOrbit)
+        if (!properties.IsLeftButtonPressed)
         {
-            _orbitYawDegrees = AnimatedYawDegrees();
-            _manualOrbit = true;
-            UpdateOverviewTimer();
+            return;
         }
 
-        _orbitIdleTimer.Stop();
+        if (Enable3DOverview && _meanlinePoints.Count > 1)
+        {
+            if (e.ClickCount == 2)
+            {
+                ResumeOverviewAnimation();
+                e.Handled = true;
+                return;
+            }
+            if (!_manualOrbit)
+            {
+                _orbitYawDegrees = AnimatedYawDegrees();
+                _manualOrbit = true;
+                UpdateOverviewTimer();
+            }
+            _orbitIdleTimer.Stop();
+            _orbitDragPosition = e.GetPosition(this);
+            e.Pointer.Capture(this);
+            Cursor = new Cursor(StandardCursorType.SizeAll);
+            e.Handled = true;
+            return;
+        }
+
+        if (_mapZoom <= 1.0001)
+        {
+            return;
+        }
+
         _orbitDragPosition = e.GetPosition(this);
         e.Pointer.Capture(this);
         Cursor = new Cursor(StandardCursorType.SizeAll);
         e.Handled = true;
     }
 
+    protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
+    {
+        base.OnPointerWheelChanged(e);
+        var factor = Math.Pow(1.2, e.Delta.Y);
+        var oldZoom = _mapZoom;
+        _mapZoom = Math.Clamp(_mapZoom * factor, 1, 20);
+        if (Math.Abs(_mapZoom - oldZoom) < 0.0001)
+        {
+            return;
+        }
+        if (_mapZoom <= 1.0001)
+        {
+            _mapPan = default;
+        }
+        else
+        {
+            var pointer = e.GetPosition(this);
+            var center = new Point(Bounds.Width / 2, Bounds.Height / 2);
+            var pivot = pointer - center - _mapPan;
+            _mapPan += pivot * (1 - _mapZoom / oldZoom);
+        }
+        Invalidate();
+        e.Handled = true;
+    }
+
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
-        if (_orbitDragPosition is not { } previous || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        if (_orbitDragPosition is not { } previous)
         {
             return;
         }
 
         var position = e.GetPosition(this);
-        _orbitYawDegrees = (_orbitYawDegrees + (position.X - previous.X) * 0.5) % 360;
-        _orbitPitchDegrees = Math.Clamp(_orbitPitchDegrees + (position.Y - previous.Y) * 0.4, 5, 90);
+        if (Enable3DOverview && _meanlinePoints.Count > 1)
+        {
+            _orbitYawDegrees = (_orbitYawDegrees + (position.X - previous.X) * 0.5) % 360;
+            _orbitPitchDegrees = Math.Clamp(_orbitPitchDegrees + (position.Y - previous.Y) * 0.4, 5, 90);
+        }
+        else
+        {
+            _mapPan += position - previous;
+        }
         _orbitDragPosition = position;
         Invalidate();
     }
@@ -254,6 +329,8 @@ internal sealed class TrackMap : Control
             draw(context);
         }
 
+        DrawSelectedSection(context);
+
         for (var index = 0; index < _projectedTraces.Count; index++)
         {
             var sample = FindNearestPoint(_projectedTraces[index], _cursorDistanceM);
@@ -265,6 +342,34 @@ internal sealed class TrackMap : Control
             var radius = index == 0 ? 5 : 4;
             context.DrawEllipse(index == 0 ? Palette.Primary : Palette.Reference, MarkerPen,
                 sample.Value.Position, radius, radius);
+        }
+    }
+
+    private void DrawSelectedSection(DrawingContext context)
+    {
+        if (!double.IsFinite(_visibleDistanceEndM) || _projectedTraces.Count == 0 ||
+            _projectedTraces[0].Count < 2 || _visibleDistanceEndM <= _visibleDistanceStartM)
+        {
+            return;
+        }
+
+        var points = _projectedTraces[0];
+        for (var i = 1; i < points.Count; i++)
+        {
+            var first = points[i - 1];
+            var second = points[i];
+            var delta = second.DistanceM - first.DistanceM;
+            if (!double.IsFinite(delta) || delta <= 0 || second.DistanceM < _visibleDistanceStartM ||
+                first.DistanceM > _visibleDistanceEndM)
+            {
+                continue;
+            }
+
+            var fromRatio = Math.Clamp((_visibleDistanceStartM - first.DistanceM) / delta, 0, 1);
+            var toRatio = Math.Clamp((_visibleDistanceEndM - first.DistanceM) / delta, 0, 1);
+            Point Interpolate(double ratio) => new(first.Position.X + (second.Position.X - first.Position.X) * ratio,
+                first.Position.Y + (second.Position.Y - first.Position.Y) * ratio);
+            context.DrawLine(SelectedSectionPen, Interpolate(fromRatio), Interpolate(toRatio));
         }
     }
 
@@ -325,11 +430,13 @@ internal sealed class TrackMap : Control
         var left = mapRect.Left + (mapRect.Width - longitudeSpan * scale) / 2;
         var top = mapRect.Top + (mapRect.Height - latitudeSpan * scale) / 2;
 
-        Point Project(double latitude, double longitude) => new(
+        Point Project(double latitude, double longitude) => TransformMapPoint(new Point(
             left + (longitude - minLongitude) * longitudeScale * scale,
-            top + (maxLatitude - latitude) * scale);
+            top + (maxLatitude - latitude) * scale));
 
-        AddText(ops, meanlinePoints.Length > 0 ? "TRACK MEANLINE" : "GPS TRACE  ·  DISTANCE ALIGNED", 14, 12, 9);
+        AddText(ops, meanlinePoints.Length > 0
+            ? "TRACK MEANLINE  ·  WHEEL TO ZOOM  ·  DRAG TO PAN  ·  RIGHT-DRAG FOR ELEVATION"
+            : "GPS TRACE  ·  WHEEL TO ZOOM  ·  DRAG TO PAN", 14, 12, 9);
         if (meanlinePoints.Length > 0)
         {
             var projected = meanlinePoints.Select(point => (point.DistanceM, Project(point.Latitude, point.Longitude)))
@@ -451,7 +558,8 @@ internal sealed class TrackMap : Control
         {
             var rotatedX = x[index] * cosYaw - y[index] * sinYaw;
             var rotatedY = x[index] * sinYaw + y[index] * cosYaw;
-            return new Point(centerX + rotatedX * scale, centerY - (height * cosPitch + rotatedY * sinPitch) * scale);
+            return TransformMapPoint(new Point(centerX + rotatedX * scale,
+                centerY - (height * cosPitch + rotatedY * sinPitch) * scale));
         }
 
         var groundPoints = points.Select((point, index) => (point.DistanceM, Project(index, 0))).ToArray();
@@ -506,6 +614,12 @@ internal sealed class TrackMap : Control
             AddText(ops, $"ELEVATION {altitudeRange:0} m  ·  RELIEF x{exaggeration:0.#}",
                 14, Math.Max(20, size.Height - 22), 9);
         }
+    }
+
+    private Point TransformMapPoint(Point point)
+    {
+        var center = new Point(Bounds.Width / 2, Bounds.Height / 2);
+        return center + (point - center) * _mapZoom + _mapPan;
     }
 
     private static IPen CreateElevationPen(double ratio)

@@ -12,6 +12,12 @@ internal sealed class TrackMap : FrameworkElement
     private static readonly Brush TextBrush = new SolidColorBrush(Color.FromRgb(144, 157, 171));
     private static readonly Brush GroundBrush = new SolidColorBrush(Color.FromArgb(72, 255, 255, 255));
     private static readonly Brush PostBrush = new SolidColorBrush(Color.FromArgb(42, 255, 255, 255));
+    private static readonly Pen SelectedSectionPen = new(new SolidColorBrush(Color.FromRgb(255, 215, 64)), 6)
+    {
+        StartLineCap = PenLineCap.Round,
+        EndLineCap = PenLineCap.Round,
+        LineJoin = PenLineJoin.Round
+    };
     private static readonly Pen[] ElevationPens = Enumerable.Range(0, 32)
         .Select(index => CreateElevationPen(index / 31d))
         .ToArray();
@@ -30,6 +36,8 @@ internal sealed class TrackMap : FrameworkElement
     private IReadOnlyList<TrackPoint> _meanlinePoints = [];
     private TrackSegmentMap? _segmentMap;
     private double _cursorDistanceM = double.NaN;
+    private double _visibleDistanceStartM;
+    private double _visibleDistanceEndM = double.NaN;
     private DrawingGroup? _cachedStaticDrawing;
     private Size _cachedDrawingSize;
     private IReadOnlyList<IReadOnlyList<ProjectedTrackPoint>> _projectedTraces = [];
@@ -40,6 +48,9 @@ internal sealed class TrackMap : FrameworkElement
     private double _orbitYawDegrees;
     private double _orbitPitchDegrees = DefaultOverviewPitchDegrees;
     private Point? _orbitDragPosition;
+    private bool _dragging3D;
+    private double _mapZoom = 1;
+    private Vector _mapPan;
     private readonly DispatcherTimer _orbitIdleTimer = new() { Interval = TimeSpan.FromSeconds(10) };
 
     public TrackMap()
@@ -128,6 +139,13 @@ internal sealed class TrackMap : FrameworkElement
         }
     }
 
+    public void SetVisibleDistanceRange(double startM, double endM)
+    {
+        _visibleDistanceStartM = startM;
+        _visibleDistanceEndM = endM;
+        InvalidateVisual();
+    }
+
     private void ResumeOverviewAnimation()
     {
         _orbitIdleTimer.Stop();
@@ -148,25 +166,51 @@ internal sealed class TrackMap : FrameworkElement
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonDown(e);
-        if (!Enable3DOverview || _meanlinePoints.Count < 2)
+        if (Enable3DOverview && _meanlinePoints.Count > 1)
+        {
+            if (e.ClickCount == 2)
+            {
+                ResumeOverviewAnimation();
+                e.Handled = true;
+                return;
+            }
+            if (!_manualOrbit)
+            {
+                _orbitYawDegrees = AnimatedYawDegrees();
+                _manualOrbit = true;
+                UpdateOverviewTimer();
+            }
+        }
+        _dragging3D = Enable3DOverview && _meanlinePoints.Count > 1;
+        if (_dragging3D)
+        {
+            _orbitIdleTimer.Stop();
+        }
+        else if (_mapZoom <= 1.0001)
         {
             return;
         }
+        _orbitDragPosition = e.GetPosition(this);
+        CaptureMouse();
+        Cursor = Cursors.SizeAll;
+        e.Handled = true;
+    }
 
-        if (e.ClickCount == 2)
+    protected override void OnMouseRightButtonDown(MouseButtonEventArgs e)
+    {
+        base.OnMouseRightButtonDown(e);
+        if (_meanlinePoints.Count < 2)
         {
-            ResumeOverviewAnimation();
-            e.Handled = true;
             return;
         }
-
+        Enable3DOverview = true;
         if (!_manualOrbit)
         {
             _orbitYawDegrees = AnimatedYawDegrees();
             _manualOrbit = true;
             UpdateOverviewTimer();
         }
-
+        _dragging3D = true;
         _orbitIdleTimer.Stop();
         _orbitDragPosition = e.GetPosition(this);
         CaptureMouse();
@@ -174,17 +218,43 @@ internal sealed class TrackMap : FrameworkElement
         e.Handled = true;
     }
 
+    protected override void OnMouseWheel(MouseWheelEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        var oldZoom = _mapZoom;
+        _mapZoom = Math.Clamp(_mapZoom * Math.Pow(1.2, e.Delta / 120d), 1, 20);
+        if (Math.Abs(_mapZoom - oldZoom) < 0.0001) return;
+        if (_mapZoom <= 1.0001)
+        {
+            _mapPan = default;
+        }
+        else
+        {
+            var center = new Point(ActualWidth / 2, ActualHeight / 2);
+            var pivot = e.GetPosition(this) - center - _mapPan;
+            _mapPan += pivot * (1 - _mapZoom / oldZoom);
+        }
+        _cachedStaticDrawing = null;
+        InvalidateVisual();
+        e.Handled = true;
+    }
+
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if (_orbitDragPosition is not { } previous || e.LeftButton != MouseButtonState.Pressed)
+        if (_orbitDragPosition is not { } previous ||
+            (e.LeftButton != MouseButtonState.Pressed && e.RightButton != MouseButtonState.Pressed))
         {
             return;
         }
 
         var position = e.GetPosition(this);
-        _orbitYawDegrees = (_orbitYawDegrees + (position.X - previous.X) * 0.5) % 360;
-        _orbitPitchDegrees = Math.Clamp(_orbitPitchDegrees + (position.Y - previous.Y) * 0.4, 5, 90);
+        if (_dragging3D)
+        {
+            _orbitYawDegrees = (_orbitYawDegrees + (position.X - previous.X) * 0.5) % 360;
+            _orbitPitchDegrees = Math.Clamp(_orbitPitchDegrees + (position.Y - previous.Y) * 0.4, 5, 90);
+        }
+        else _mapPan += position - previous;
         _orbitDragPosition = position;
         _cachedStaticDrawing = null;
         InvalidateVisual();
@@ -193,12 +263,24 @@ internal sealed class TrackMap : FrameworkElement
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonUp(e);
+        EndDrag(e);
+    }
+
+    protected override void OnMouseRightButtonUp(MouseButtonEventArgs e)
+    {
+        base.OnMouseRightButtonUp(e);
+        EndDrag(e);
+    }
+
+    private void EndDrag(MouseButtonEventArgs e)
+    {
         if (_orbitDragPosition is null)
         {
             return;
         }
 
         _orbitDragPosition = null;
+        _dragging3D = false;
         ReleaseMouseCapture();
         Cursor = null;
         e.Handled = true;
@@ -235,6 +317,7 @@ internal sealed class TrackMap : FrameworkElement
         }
 
         drawingContext.DrawDrawing(_cachedStaticDrawing);
+        DrawSelectedSection(drawingContext);
         for (var index = 0; index < _projectedTraces.Count; index++)
         {
             var sample = FindNearestPoint(_projectedTraces[index], _cursorDistanceM);
@@ -247,6 +330,35 @@ internal sealed class TrackMap : FrameworkElement
             var radius = index == 0 ? 5 : 4;
             drawingContext.DrawEllipse(color, new Pen(Brushes.White, 1),
                 sample.Value.Position, radius, radius);
+        }
+    }
+
+    private void DrawSelectedSection(DrawingContext context)
+    {
+        if (!double.IsFinite(_visibleDistanceEndM) || _projectedTraces.Count == 0 ||
+            _projectedTraces[0].Count < 2 || _visibleDistanceEndM <= _visibleDistanceStartM)
+        {
+            return;
+        }
+
+        var points = _projectedTraces[0];
+        for (var i = 1; i < points.Count; i++)
+        {
+            var first = points[i - 1];
+            var second = points[i];
+            var delta = second.DistanceM - first.DistanceM;
+            if (!double.IsFinite(delta) || delta <= 0 || second.DistanceM < _visibleDistanceStartM ||
+                first.DistanceM > _visibleDistanceEndM)
+            {
+                continue;
+            }
+
+            var fromRatio = Math.Clamp((_visibleDistanceStartM - first.DistanceM) / delta, 0, 1);
+            var toRatio = Math.Clamp((_visibleDistanceEndM - first.DistanceM) / delta, 0, 1);
+            Point Interpolate(double ratio) => new(
+                first.Position.X + (second.Position.X - first.Position.X) * ratio,
+                first.Position.Y + (second.Position.Y - first.Position.Y) * ratio);
+            context.DrawLine(SelectedSectionPen, Interpolate(fromRatio), Interpolate(toRatio));
         }
     }
 
@@ -305,13 +417,15 @@ internal sealed class TrackMap : FrameworkElement
         var left = mapRect.Left + (mapRect.Width - scaledWidth) / 2;
         var top = mapRect.Top + (mapRect.Height - scaledHeight) / 2;
 
-        Point ProjectCoordinates(double latitude, double longitude) => new(
+        Point ProjectCoordinates(double latitude, double longitude) => TransformMapPoint(new Point(
             left + (longitude - minLongitude) * longitudeScale * scale,
-            top + (maxLatitude - latitude) * scale);
+            top + (maxLatitude - latitude) * scale));
         Point ProjectTelemetry(TelemetryPoint point) => ProjectCoordinates(point.Latitude, point.Longitude);
         Point ProjectTrackPoint(TrackPoint point) => ProjectCoordinates(point.Latitude, point.Longitude);
 
-        DrawText(drawingContext, meanlinePoints.Length > 0 ? "TRACK MEANLINE" : "GPS TRACE  ·  DISTANCE ALIGNED",
+        DrawText(drawingContext, meanlinePoints.Length > 0
+                ? "TRACK MEANLINE  ·  WHEEL TO ZOOM  ·  DRAG TO PAN  ·  RIGHT-DRAG FOR ELEVATION"
+                : "GPS TRACE  ·  WHEEL TO ZOOM  ·  DRAG TO PAN",
             14, 12, TextBrush, 9);
         if (meanlinePoints.Length > 0)
         {
@@ -439,9 +553,9 @@ internal sealed class TrackMap : FrameworkElement
         {
             var rotatedX = x[index] * cosYaw - y[index] * sinYaw;
             var rotatedY = x[index] * sinYaw + y[index] * cosYaw;
-            return new Point(
+            return TransformMapPoint(new Point(
                 centerX + rotatedX * scale,
-                centerY - (height * cosPitch + rotatedY * sinPitch) * scale);
+                centerY - (height * cosPitch + rotatedY * sinPitch) * scale));
         }
 
         var groundPoints = points.Select((point, index) =>
@@ -489,6 +603,12 @@ internal sealed class TrackMap : FrameworkElement
     }
 
     private readonly long _overviewStartTicks = Environment.TickCount64;
+
+    private Point TransformMapPoint(Point point)
+    {
+        var center = new Point(ActualWidth / 2, ActualHeight / 2);
+        return center + (point - center) * _mapZoom + _mapPan;
+    }
 
     private static Pen CreateElevationPen(double ratio)
     {

@@ -710,6 +710,7 @@ public partial class MainWindow : Window
         }
 
         UpdateChartScrollBar();
+        TrackMapView.SetVisibleDistanceRange(_chartViewStartM, _chartViewEndM);
     }
 
     private void UpdateChartScrollBar()
@@ -1519,7 +1520,13 @@ public partial class MainWindow : Window
                     };
                     if (optimalLap is not null)
                     {
-                        driverNode.ContextMenu = CreateLapContextMenu(optimalLap);
+                        driverNode.ContextMenu = CreateDriverContextMenu(
+                            new TrackDriverGroup(driverGroup.Key, driverSessions, optimalLap));
+                    }
+                    else
+                    {
+                        driverNode.ContextMenu = CreateDriverContextMenu(
+                            new TrackDriverGroup(driverGroup.Key, driverSessions));
                     }
 
                     foreach (var dateGroup in driverSessions.GroupBy(session => session.LocalStart.Date)
@@ -1975,6 +1982,76 @@ public partial class MainWindow : Window
             .ToArray();
         menu.Items.Add(CreateAssignVehicleMenuItem(
             "Assign vehicle name", aliases, sessionGuids, car.Sessions));
+        return menu;
+    }
+
+    private ContextMenu CreateDriverContextMenu(TrackDriverGroup driver)
+    {
+        var menu = CreateThemedContextMenu();
+        if (driver.OptimalLap is { } lap)
+        {
+            var style = (Style)FindResource("DarkMenuItemStyle");
+            var setReference = new MenuItem { Header = "Use as reference lap", Style = style, Tag = lap };
+            setReference.Click += SetReferenceLap_Click;
+            menu.Items.Add(setReference);
+            var clearReference = new MenuItem
+            {
+                Header = "Clear reference lap", Style = style, IsEnabled = _referenceLap is not null
+            };
+            clearReference.Click += ClearReferenceLap_Click;
+            menu.Items.Add(clearReference);
+            menu.Opened += (_, _) => clearReference.IsEnabled = _referenceLap is not null;
+            menu.Items.Add(new Separator());
+        }
+
+        var assignMenu = new MenuItem
+        {
+            Header = "Assign driver",
+            Style = (Style)FindResource("DarkMenuItemStyle"),
+            ItemContainerStyle = (Style)FindResource("DarkMenuItemStyle")
+        };
+        var names = DriverSources.Build(_sessions, _driverNames, _viewerSettings.DriverMappings)
+            .SelectMany(setting => new[] { setting.DetectedName, setting.Name })
+            .Append(driver.Name)
+            .Where(name => !string.IsNullOrWhiteSpace(name) &&
+                           !name.Equals(DriverSources.UnknownDriver, StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.CurrentCultureIgnoreCase)
+            .OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase);
+        var keys = driver.Sessions.Select(session => DriverSources.Identify(session, _driverNames).Key)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        foreach (var name in names)
+        {
+            var item = new MenuItem { Header = name, Style = (Style)FindResource("DarkMenuItemStyle") };
+            item.Click += (_, _) =>
+            {
+                var updated = new ViewerSettings
+                {
+                    DistanceUnits = _viewerSettings.DistanceUnits,
+                    CustomVehicleNames = [.. _viewerSettings.CustomVehicleNames],
+                    HiddenVehicleNames = [.. _viewerSettings.HiddenVehicleNames],
+                    VehicleMappings = new Dictionary<string, string>(_viewerSettings.VehicleMappings, StringComparer.OrdinalIgnoreCase),
+                    SessionVehicleMappings = new Dictionary<string, string>(_viewerSettings.SessionVehicleMappings, StringComparer.OrdinalIgnoreCase),
+                    ChannelVisibility = new Dictionary<string, bool>(_viewerSettings.ChannelVisibility, StringComparer.OrdinalIgnoreCase),
+                    ChannelOrder = [.. _viewerSettings.ChannelOrder],
+                    TrackMappings = new Dictionary<string, string>(_viewerSettings.TrackMappings, StringComparer.OrdinalIgnoreCase),
+                    SessionLayoutAssignments = new Dictionary<string, string>(_viewerSettings.SessionLayoutAssignments, StringComparer.OrdinalIgnoreCase),
+                    SessionTrackAssignments = new Dictionary<string, string>(_viewerSettings.SessionTrackAssignments, StringComparer.OrdinalIgnoreCase),
+                    ChartHeights = new Dictionary<string, double>(_viewerSettings.ChartHeights, StringComparer.OrdinalIgnoreCase),
+                    DriverMappings = new Dictionary<string, string>(_viewerSettings.DriverMappings,
+                        StringComparer.OrdinalIgnoreCase)
+                };
+                foreach (var key in keys) updated.DriverMappings[key] = name;
+                if (SaveViewerSettings(updated, "Could not save driver assignment",
+                        "The driver assignment could not be saved to"))
+                {
+                    _viewerSettings = updated;
+                    BuildSessionTree();
+                    StatusText.Text = $"Assigned {name} to {keys.Length} driver source(s).";
+                }
+            };
+            assignMenu.Items.Add(item);
+        }
+        menu.Items.Add(assignMenu);
         return menu;
     }
 

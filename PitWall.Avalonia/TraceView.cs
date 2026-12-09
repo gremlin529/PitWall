@@ -256,6 +256,7 @@ internal sealed class TraceView : Grid
         }
 
         UpdateScrollBar();
+        _map.SetVisibleDistanceRange(_viewStartM, _viewEndM);
     }
 
     private void UpdateScrollBar()

@@ -162,12 +162,15 @@ internal sealed class TelemetryChart : Control
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
-        if (Bounds.Width - 70 <= 0)
+        var position = e.GetPosition(this);
+        var plot = PlotRect(Bounds.Size);
+        if (Bounds.Width - 70 <= 0 || !plot.Contains(position))
         {
+            DistanceHovered?.Invoke(double.NaN);
             return;
         }
 
-        DistanceHovered?.Invoke(XToDistance(e.GetPosition(this).X, PlotRect(Bounds.Size)));
+        DistanceHovered?.Invoke(XToDistance(position.X, plot));
     }
 
     // Wheel zooms the distance axis around the pointer; Shift+wheel (or a horizontal wheel/trackpad swipe) pans.
@@ -175,7 +178,9 @@ internal sealed class TelemetryChart : Control
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
     {
         base.OnPointerWheelChanged(e);
-        if (Bounds.Width - 70 <= 0 || _maxDistanceM <= MinimumViewSpanM)
+        var plot = PlotRect(Bounds.Size);
+        if (Bounds.Width - 70 <= 0 || _maxDistanceM <= MinimumViewSpanM ||
+            !plot.Contains(e.GetPosition(this)))
         {
             return;
         }
@@ -197,7 +202,7 @@ internal sealed class TelemetryChart : Control
         }
         else
         {
-            var pivot = XToDistance(e.GetPosition(this).X, PlotRect(Bounds.Size));
+            var pivot = XToDistance(e.GetPosition(this).X, plot);
             var newSpan = Math.Clamp(span * Math.Pow(0.8, notches), MinimumViewSpanM, _maxDistanceM);
             start = pivot - (pivot - start) * newSpan / span;
             span = newSpan;

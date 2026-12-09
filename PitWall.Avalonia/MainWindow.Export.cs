@@ -193,6 +193,14 @@ public sealed partial class MainWindow
                 }
 
                 result = result with { Skipped = result.Skipped + skipped };
+                var relativePackagePath = Path.GetRelativePath(Path.GetFullPath(folder), Path.GetFullPath(package));
+                if (!Path.IsPathRooted(relativePackagePath) &&
+                    relativePackagePath != ".." &&
+                    !relativePackagePath.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) &&
+                    !relativePackagePath.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal))
+                {
+                    File.Delete(package);
+                }
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
                                                InvalidDataException or JsonException)

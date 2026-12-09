@@ -464,18 +464,23 @@ internal sealed class TelemetryChart : FrameworkElement
 
     private void HandleMouseMove(object sender, MouseEventArgs eventArgs)
     {
-        if (ActualWidth - 70 <= 0)
+        var position = eventArgs.GetPosition(this);
+        var plot = PlotRect(ActualWidth, ActualHeight);
+        if (ActualWidth - 70 <= 0 || !plot.Contains(position))
         {
+            DistanceHovered?.Invoke(double.NaN);
             return;
         }
 
-        DistanceHovered?.Invoke(XToDistance(eventArgs.GetPosition(this).X, PlotRect(ActualWidth, ActualHeight)));
+        DistanceHovered?.Invoke(XToDistance(position.X, plot));
     }
 
     // Wheel zooms the distance axis around the pointer; Shift+wheel pans. The host applies it to every chart.
     private void HandleMouseWheel(object sender, MouseWheelEventArgs eventArgs)
     {
-        if (ActualWidth - 70 <= 0 || _maxDistanceM <= MinimumViewSpanM)
+        var plot = PlotRect(ActualWidth, ActualHeight);
+        if (ActualWidth - 70 <= 0 || _maxDistanceM <= MinimumViewSpanM ||
+            !plot.Contains(eventArgs.GetPosition(this)))
         {
             return;
         }
@@ -495,7 +500,7 @@ internal sealed class TelemetryChart : FrameworkElement
         }
         else
         {
-            var pivot = XToDistance(eventArgs.GetPosition(this).X, PlotRect(ActualWidth, ActualHeight));
+            var pivot = XToDistance(eventArgs.GetPosition(this).X, plot);
             var newSpan = Math.Clamp(span * Math.Pow(0.8, notches), MinimumViewSpanM, _maxDistanceM);
             start = pivot - (pivot - start) * newSpan / span;
             span = newSpan;
