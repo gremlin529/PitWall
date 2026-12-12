@@ -234,14 +234,22 @@ internal static partial class TelemetryLoader
             }
         }
 
+        var sessionLatitude = Enumerable.Range(0, rows.Count).Average(Latitude);
+        var sessionLongitude = Enumerable.Range(0, rows.Count).Average(Longitude);
+        // VBO creation timestamps are recorded as wall-clock text. Treat them as UTC
+        // for conversion so the venue's date-specific DST rule determines display time.
+        localStart = TrackTimeZone.ToLocalTime(
+            new DateTimeOffset(DateTime.SpecifyKind(localStart, DateTimeKind.Utc)),
+            sessionLatitude, sessionLongitude, TimeSpan.Zero, venue);
+
         return new SessionInfo(
             filePath,
             Path.GetFileName(filePath),
             ComputeAiMSessionId(filePath),
             string.Empty,
             null,
-            Enumerable.Range(0, rows.Count).Average(Latitude),
-            Enumerable.Range(0, rows.Count).Average(Longitude),
+            sessionLatitude,
+            sessionLongitude,
             localStart,
             seconds[^1] - seconds[0],
             string.Empty,

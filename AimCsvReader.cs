@@ -211,6 +211,12 @@ internal static partial class TelemetryLoader
             metadata.GetValueOrDefault("Duration"), NumberStyles.Float, CultureInfo.InvariantCulture, out var duration)
             ? duration
             : totalSeconds;
+        var csvStart = ReadAimCsvStartTime(metadata, filePath);
+        // Race Studio CSV timestamps have no offset field. Interpret their recorded
+        // timestamp as UTC, then apply the venue's civil offset for that date.
+        csvStart = TrackTimeZone.ToLocalTime(
+            new DateTimeOffset(DateTime.SpecifyKind(csvStart, DateTimeKind.Utc)),
+            originLatitude, originLongitude, TimeSpan.Zero, venue);
 
         return new SessionInfo(
             filePath,
@@ -220,7 +226,7 @@ internal static partial class TelemetryLoader
             null,
             originLatitude,
             originLongitude,
-            ReadAimCsvStartTime(metadata, filePath),
+            csvStart,
             durationSeconds,
             string.Empty,
             "UNKNOWN",

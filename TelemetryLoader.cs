@@ -114,8 +114,9 @@ internal static partial class TelemetryLoader
             throw new InvalidDataException($"Could not read sessionGuid from {Path.GetFileName(filePath)}.");
         }
 
-        var localStart = DateTimeOffset.FromUnixTimeSeconds((long)startSeconds)
-            .ToOffset(TimeSpan.FromSeconds(offsetSeconds)).DateTime;
+        var utcStart = DateTimeOffset.FromUnixTimeSeconds((long)startSeconds);
+        var localStart = TrackTimeZone.ToLocalTime(utcStart, latitude, longitude,
+            TimeSpan.FromSeconds(offsetSeconds));
         var folder = Path.GetDirectoryName(filePath)!;
         var metadataPath = FindDataFile(
             folder, $"autosport-session-metadata-{sessionGuid}.json", dataFileIndex);
