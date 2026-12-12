@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Globalization;
 using System.IO;
@@ -338,6 +339,7 @@ public partial class MainWindow : Window
         }
 
         _viewerSettings = dialog.Settings;
+        var cacheMessage = ApplyLoggerCacheSetting(dialog.UseLoggerCache);
         if (dialog.VehicleRenames.Count > 0)
         {
             var editsChanged = false;
@@ -399,7 +401,38 @@ public partial class MainWindow : Window
             await ShowTrackOverviewAsync(_selectedLocation, null);
         }
 
-        StatusText.Text = $"Settings saved to {settingsPath}.";
+        StatusText.Text = $"Settings saved to {settingsPath}.{cacheMessage}";
+    }
+
+    // Returns a sentence for the status bar, or nothing when the setting hasn't changed.
+    private string ApplyLoggerCacheSetting(bool enabled)
+    {
+        if (enabled == LoggerSessionCache.IsEnabled)
+        {
+            return string.Empty;
+        }
+
+        var sizeBefore = LoggerSessionCache.SizeBytes();
+        try
+        {
+            LoggerSessionCache.SetEnabled(enabled);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this,
+                $"The logger file cache setting could not be remembered.{Environment.NewLine}{exception.Message}",
+                "Could not save cache setting", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+
+        if (enabled)
+        {
+            return " Logger files will be cached the next time a folder is opened.";
+        }
+
+        var freed = sizeBefore - LoggerSessionCache.SizeBytes();
+        return freed > 0
+            ? $" Logger file cache deleted, freeing {SettingsWindow.FormatCacheSize(freed)}."
+            : " Logger file cache turned off.";
     }
 
     private IReadOnlyList<ChartChannelSetting> BuildChartChannelSettings()
@@ -998,18 +1031,23 @@ public partial class MainWindow : Window
         await Task.Run(() =>
         {
             // AiM files each take a second or more to decode (a separate reader process), so read in parallel.
-            Parallel.For(0, files.Length, index =>
+            // Hand files out one at a time: Parallel.For batches neighbours, and the AiM files sort together, so a
+            // single worker would end up decoding them all in turn.
+            var fileIndexes = Partitioner.Create(
+                Enumerable.Range(0, files.Length), EnumerablePartitionerOptions.NoBuffering);
+            Parallel.ForEach(fileIndexes, index =>
             {
                 var file = files[index];
                 try
                 {
                     var extension = Path.GetExtension(file);
                     results[index] = TelemetryLoader.IsAimSessionFile(file)
-                        ? TelemetryLoader.ReadAiMSessionInfo(file)
+                        ? LoggerSessionCache.GetOrDecode(file, TelemetryLoader.ReadAiMSessionInfo)
                         : extension.Equals(".csv", StringComparison.OrdinalIgnoreCase)
-                            ? TelemetryLoader.ReadAimCsvSessionInfo(file, GetCsvShiftSeconds)
+                            ? LoggerSessionCache.GetOrDecode(file,
+                                path => TelemetryLoader.ReadAimCsvSessionInfo(path, GetCsvShiftSeconds), GetCsvShiftSeconds)
                             : extension.Equals(".vbo", StringComparison.OrdinalIgnoreCase)
-                                ? TelemetryLoader.ReadVboSessionInfo(file)
+                                ? LoggerSessionCache.GetOrDecode(file, TelemetryLoader.ReadVboSessionInfo)
                                 : TelemetryLoader.ReadSessionInfo(file, dataFileIndex);
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
@@ -1023,6 +1061,7 @@ public partial class MainWindow : Window
                 Dispatcher.BeginInvoke(() => UpdateLoadingDetail($"Reading session files… {done} of {files.Length}"));
             });
         });
+        _ = Task.Run(LoggerSessionCache.RemoveUnused);
         var loaded = results.OfType<SessionInfo>().ToList();
         var failures = errors.OfType<string>().ToList();
 

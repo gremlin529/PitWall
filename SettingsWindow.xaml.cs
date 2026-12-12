@@ -76,7 +76,29 @@ public partial class SettingsWindow : Window
         DistanceUnitCombo.SelectedIndex = settings.DistanceUnits.Equals("Imperial", StringComparison.OrdinalIgnoreCase)
             ? 1
             : 0;
+        LoggerCacheCheckBox.IsChecked = LoggerSessionCache.IsEnabled;
         Settings = settings;
+    }
+
+    /// <summary>Whether decoded logger files should be cached. The caller applies it, as it isn't a viewer setting.</summary>
+    internal bool UseLoggerCache => LoggerCacheCheckBox.IsChecked == true;
+
+    internal static string FormatCacheSize(long bytes) => bytes < 1024 * 1024
+        ? "less than 1 MB"
+        : $"{bytes / (1024d * 1024):N0} MB";
+
+    // Filled in on hover, so the size is current.
+    private void LoggerCacheCheckBox_ToolTipOpening(object sender, ToolTipEventArgs e)
+    {
+        var size = LoggerSessionCache.SizeBytes();
+        LoggerCacheToolTipText.Text =
+            "Saves a decoded copy of each AiM, VBOX and RaceBox file on this computer, so folders open much faster " +
+            "after the first time. Your original files are never changed." +
+            Environment.NewLine + Environment.NewLine +
+            (size > 0 ? $"Currently using {FormatCacheSize(size)} of disk space." : "Currently using no disk space.") +
+            Environment.NewLine + Environment.NewLine +
+            "Unchecking this and saving deletes the saved copies. Checking it again rebuilds them the next time a " +
+            "folder is opened.";
     }
 
     public ObservableCollection<string> VehicleNames { get; }

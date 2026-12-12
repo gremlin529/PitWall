@@ -160,6 +160,15 @@
                 <ComboBoxItem Content="Metric (km, m)"/>
                 <ComboBoxItem Content="Imperial (mi, ft)"/>
             </ComboBox>
+            <CheckBox x:Name="LoggerCacheCheckBox" Grid.Column="2" Content="Cache decoded logger files"
+                      Foreground="#E8EDF2" HorizontalAlignment="Right" VerticalAlignment="Center"
+                      VerticalContentAlignment="Center" ToolTipOpening="LoggerCacheCheckBox_ToolTipOpening">
+                <CheckBox.ToolTip>
+                    <ToolTip>
+                        <TextBlock x:Name="LoggerCacheToolTipText" MaxWidth="340" TextWrapping="Wrap"/>
+                    </ToolTip>
+                </CheckBox.ToolTip>
+            </CheckBox>
         </Grid>
 
         <TabControl Grid.Row="2" SelectedIndex="0">
