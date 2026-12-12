@@ -52,6 +52,8 @@ internal sealed class TrackMap : FrameworkElement
     private double _mapZoom = 1;
     private Vector _mapPan;
     private readonly DispatcherTimer _orbitIdleTimer = new() { Interval = TimeSpan.FromSeconds(10) };
+    private OverviewModel? _overviewModel;
+    private Window? _hostWindow;
 
     public TrackMap()
     {
@@ -63,8 +65,8 @@ internal sealed class TrackMap : FrameworkElement
             InvalidateVisual();
         };
         _orbitIdleTimer.Tick += (_, _) => ResumeOverviewAnimation();
-        Loaded += (_, _) => UpdateOverviewTimer();
-        Unloaded += (_, _) => UpdateOverviewTimer();
+        Loaded += (_, _) => SetHostWindow(Window.GetWindow(this));
+        Unloaded += (_, _) => SetHostWindow(null);
         IsVisibleChanged += (_, _) => UpdateOverviewTimer();
     }
 
@@ -84,9 +86,29 @@ internal sealed class TrackMap : FrameworkElement
         }
     }
 
+    // A minimised window still counts as visible, so its state is watched to pause the animation.
+    private void SetHostWindow(Window? window)
+    {
+        if (_hostWindow is not null)
+        {
+            _hostWindow.StateChanged -= HostWindow_StateChanged;
+        }
+
+        _hostWindow = window;
+        if (_hostWindow is not null)
+        {
+            _hostWindow.StateChanged += HostWindow_StateChanged;
+        }
+
+        UpdateOverviewTimer();
+    }
+
+    private void HostWindow_StateChanged(object? sender, EventArgs e) => UpdateOverviewTimer();
+
     private void UpdateOverviewTimer()
     {
-        if (IsLoaded && IsVisible && Enable3DOverview && !_manualOrbit)
+        if (IsLoaded && IsVisible && Enable3DOverview && !_manualOrbit &&
+            _hostWindow?.WindowState != WindowState.Minimized)
         {
             _overviewTimer.Start();
         }
@@ -113,6 +135,7 @@ internal sealed class TrackMap : FrameworkElement
         set
         {
             _meanlinePoints = value;
+            _overviewModel = null;
             _cachedStaticDrawing = null;
             ResumeOverviewAnimation();
         }
@@ -341,25 +364,41 @@ internal sealed class TrackMap : FrameworkElement
             return;
         }
 
+        // One path rather than a line per sample: this runs on every cursor move.
         var points = _projectedTraces[0];
-        for (var i = 1; i < points.Count; i++)
+        var geometry = new StreamGeometry();
+        using (var path = geometry.Open())
         {
-            var first = points[i - 1];
-            var second = points[i];
-            var delta = second.DistanceM - first.DistanceM;
-            if (!double.IsFinite(delta) || delta <= 0 || second.DistanceM < _visibleDistanceStartM ||
-                first.DistanceM > _visibleDistanceEndM)
+            var drawing = false;
+            for (var i = 1; i < points.Count; i++)
             {
-                continue;
-            }
+                var first = points[i - 1];
+                var second = points[i];
+                var delta = second.DistanceM - first.DistanceM;
+                if (!double.IsFinite(delta) || delta <= 0 || second.DistanceM < _visibleDistanceStartM ||
+                    first.DistanceM > _visibleDistanceEndM)
+                {
+                    drawing = false;
+                    continue;
+                }
 
-            var fromRatio = Math.Clamp((_visibleDistanceStartM - first.DistanceM) / delta, 0, 1);
-            var toRatio = Math.Clamp((_visibleDistanceEndM - first.DistanceM) / delta, 0, 1);
-            Point Interpolate(double ratio) => new(
-                first.Position.X + (second.Position.X - first.Position.X) * ratio,
-                first.Position.Y + (second.Position.Y - first.Position.Y) * ratio);
-            context.DrawLine(SelectedSectionPen, Interpolate(fromRatio), Interpolate(toRatio));
+                var fromRatio = Math.Clamp((_visibleDistanceStartM - first.DistanceM) / delta, 0, 1);
+                var toRatio = Math.Clamp((_visibleDistanceEndM - first.DistanceM) / delta, 0, 1);
+                Point Interpolate(double ratio) => new(
+                    first.Position.X + (second.Position.X - first.Position.X) * ratio,
+                    first.Position.Y + (second.Position.Y - first.Position.Y) * ratio);
+                if (!drawing)
+                {
+                    path.BeginFigure(Interpolate(fromRatio), false, false);
+                    drawing = true;
+                }
+
+                path.LineTo(Interpolate(toRatio), true, false);
+            }
         }
+
+        geometry.Freeze();
+        context.DrawGeometry(null, SelectedSectionPen, geometry);
     }
 
     private void DrawStaticContent(DrawingContext drawingContext)
@@ -517,7 +556,17 @@ internal sealed class TrackMap : FrameworkElement
         _projectedTraces = projectedTraces;
     }
 
-    private void Draw3DOverview(DrawingContext drawingContext, IReadOnlyList<TrackPoint> points)
+    // The parts of the 3D overview that don't depend on the orbit angle, kept between animation frames.
+    private sealed record OverviewModel(
+        double[] X,
+        double[] Y,
+        double[] Z,
+        double Radius,
+        bool HasAltitude,
+        double AltitudeRange,
+        double Exaggeration);
+
+    private static OverviewModel BuildOverviewModel(IReadOnlyList<TrackPoint> points)
     {
         const double metersPerDegree = 111320;
         var centerLatitude = points.Average(point => point.Latitude);
@@ -532,11 +581,17 @@ internal sealed class TrackMap : FrameworkElement
         var altitudeRange = hasAltitude ? validAltitudes.Max() - minimumAltitude : 0;
         var radius = Math.Max(1, points.Select((_, index) => Math.Sqrt(x[index] * x[index] + y[index] * y[index])).Max());
         var exaggeration = altitudeRange > 0.5 ? Math.Clamp(radius * 0.25 / altitudeRange, 1, 8) : 1;
-        var maxHeight = altitudeRange * exaggeration;
         var z = points.Select(point => hasAltitude && double.IsFinite(point.AltitudeM)
             ? (point.AltitudeM - minimumAltitude) * exaggeration
             : 0).ToArray();
+        return new OverviewModel(x, y, z, radius, hasAltitude, altitudeRange, exaggeration);
+    }
 
+    private void Draw3DOverview(DrawingContext drawingContext, IReadOnlyList<TrackPoint> points)
+    {
+        var (x, y, z, radius, hasAltitude, altitudeRange, exaggeration) =
+            _overviewModel ??= BuildOverviewModel(points);
+        var maxHeight = altitudeRange * exaggeration;
         var pitch = _orbitPitchDegrees * Math.PI / 180;
         var sinPitch = Math.Sin(pitch);
         var cosPitch = Math.Cos(pitch);
@@ -580,13 +635,26 @@ internal sealed class TrackMap : FrameworkElement
             }
         }
 
+        // Consecutive segments of the same colour are drawn as one path; a line per segment is too slow to animate.
+        var run = new List<Point> { Project(0, z[0]) };
+        var runPen = -1;
         for (var index = 1; index < points.Count; index++)
         {
-            var previous = Project(index - 1, z[index - 1]);
-            var current = Project(index, z[index]);
             var ratio = altitudeRange > 0 ? Math.Clamp(z[index] / maxHeight, 0, 1) : 0.5;
-            drawingContext.DrawLine(ElevationPens[(int)Math.Round(ratio * (ElevationPens.Length - 1))],
-                previous, current);
+            var penIndex = (int)Math.Round(ratio * (ElevationPens.Length - 1));
+            if (penIndex != runPen && runPen >= 0)
+            {
+                DrawPolyline(drawingContext, ElevationPens[runPen], run);
+                run = [run[^1]];
+            }
+
+            runPen = penIndex;
+            run.Add(Project(index, z[index]));
+        }
+
+        if (runPen >= 0)
+        {
+            DrawPolyline(drawingContext, ElevationPens[runPen], run);
         }
 
         DrawText(drawingContext,
@@ -623,7 +691,8 @@ internal sealed class TrackMap : FrameworkElement
         var pen = new Pen(brush, 3.2)
         {
             StartLineCap = PenLineCap.Round,
-            EndLineCap = PenLineCap.Round
+            EndLineCap = PenLineCap.Round,
+            LineJoin = PenLineJoin.Round
         };
         pen.Freeze();
         return pen;
@@ -633,7 +702,15 @@ internal sealed class TrackMap : FrameworkElement
         DrawingContext drawingContext,
         IEnumerable<Point> points,
         Brush brush,
-        double thickness)
+        double thickness) =>
+        DrawPolyline(drawingContext, new Pen(brush, thickness)
+        {
+            StartLineCap = PenLineCap.Round,
+            EndLineCap = PenLineCap.Round,
+            LineJoin = PenLineJoin.Round
+        }, points);
+
+    private static void DrawPolyline(DrawingContext drawingContext, Pen pen, IEnumerable<Point> points)
     {
         var geometry = new StreamGeometry();
         using (var context = geometry.Open())
@@ -652,12 +729,7 @@ internal sealed class TrackMap : FrameworkElement
         }
 
         geometry.Freeze();
-        drawingContext.DrawGeometry(null, new Pen(brush, thickness)
-        {
-            StartLineCap = PenLineCap.Round,
-            EndLineCap = PenLineCap.Round,
-            LineJoin = PenLineJoin.Round
-        }, geometry);
+        drawingContext.DrawGeometry(null, pen, geometry);
     }
 
     private static void DrawSegmentedPath(

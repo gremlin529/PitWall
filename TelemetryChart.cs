@@ -27,6 +27,11 @@ internal sealed class TelemetryChart : FrameworkElement
     private DrawingGroup? _cachedStaticDrawing;
     private Size _cachedDrawingSize;
 
+    // The traces and the cursor are sibling layers: WPF re-measures a visual's whole content whenever it or a child
+    // changes, so a cursor drawn on (or under) the traces would walk every sample on each mouse move.
+    private readonly DrawingVisual _staticLayer = new();
+    private readonly DrawingVisual _cursorLayer = new();
+
     // Smallest distance window the wheel can zoom to.
     public const double MinimumViewSpanM = 30;
 
@@ -38,6 +43,8 @@ internal sealed class TelemetryChart : FrameworkElement
     public TelemetryChart()
     {
         SnapsToDevicePixels = true;
+        AddVisualChild(_staticLayer);
+        AddVisualChild(_cursorLayer);
         MouseMove += HandleMouseMove;
         MouseWheel += HandleMouseWheel;
     }
@@ -114,10 +121,28 @@ internal sealed class TelemetryChart : FrameworkElement
         get => _cursorDistanceM;
         set
         {
+            if (_cursorDistanceM.Equals(value))
+            {
+                return;
+            }
+
             _cursorDistanceM = value;
-            InvalidateVisual();
+            // Without a cached drawing a render is still to come, and it draws the cursor too.
+            if (_cachedStaticDrawing is not null)
+            {
+                DrawCursorLayer();
+            }
         }
     }
+
+    protected override int VisualChildrenCount => 2;
+
+    protected override Visual GetVisualChild(int index) => index switch
+    {
+        0 => _staticLayer,
+        1 => _cursorLayer,
+        _ => throw new ArgumentOutOfRangeException(nameof(index))
+    };
 
     protected override void OnRender(DrawingContext drawingContext)
     {
@@ -135,9 +160,16 @@ internal sealed class TelemetryChart : FrameworkElement
             cachedDrawing.Freeze();
             _cachedStaticDrawing = cachedDrawing;
             _cachedDrawingSize = size;
+            using var staticContext = _staticLayer.RenderOpen();
+            staticContext.DrawDrawing(cachedDrawing);
         }
 
-        drawingContext.DrawDrawing(_cachedStaticDrawing);
+        DrawCursorLayer();
+    }
+
+    private void DrawCursorLayer()
+    {
+        using var drawingContext = _cursorLayer.RenderOpen();
         DrawCursorValues(drawingContext);
         if (double.IsFinite(_cursorDistanceM) && _cursorDistanceM >= ViewStartM && _cursorDistanceM <= ViewEndM)
         {

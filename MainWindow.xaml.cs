@@ -625,12 +625,9 @@ public partial class MainWindow : Window
             ChartListPanel.Children.Add(CreateResizableChartHost(channel.Key, chart));
         }
 
+        // Also fills the charts when a lap is loaded.
         ApplyDistanceUnits();
         ApplyChartView();
-        if (_primaryTrace is not null)
-        {
-            UpdateCharts();
-        }
     }
 
     // A chart in a panel whose bottom edge can be dragged to change its height; the height is saved per chart.
@@ -2103,9 +2100,9 @@ public partial class MainWindow : Window
         var menuItemStyle = (Style)FindResource("DarkMenuItemStyle");
         var menu = new ContextMenu
         {
-            Style = (Style)FindResource("DarkContextMenuStyle"),
-            ItemContainerStyle = menuItemStyle
+            Style = (Style)FindResource("DarkContextMenuStyle")
         };
+        // Not ItemContainerStyle: a ContextMenu applies that to separators too, which throws for a MenuItem style.
         menu.Resources[typeof(MenuItem)] = menuItemStyle;
         return menu;
     }
@@ -2249,10 +2246,12 @@ public partial class MainWindow : Window
             }
         });
         List<string> failures = [];
+        // A copy, as edits can replace sessions in the list while the scan runs.
+        var sessions = _sessions.ToArray();
 
         await Task.Run(() =>
         {
-            foreach (var session in _sessions)
+            foreach (var session in sessions)
             {
                 try
                 {
@@ -2769,6 +2768,11 @@ public partial class MainWindow : Window
         {
             var chart = GetOrCreateChart(channel);
             chart.MaxDistanceM = maxDistance;
+            if (!channel.IsEnabled)
+            {
+                continue; // not on screen; enabling a channel rebuilds the charts
+            }
+
             chart.SegmentBoundariesM = scaledSegments?.BoundariesM ?? [];
             chart.Lines = channel.Key switch
             {
