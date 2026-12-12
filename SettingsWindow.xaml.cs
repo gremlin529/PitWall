@@ -57,7 +57,21 @@ public partial class SettingsWindow : Window
             .Where(name => !_hiddenVehicleNames.Contains(name)));
         _vehicles = new ObservableCollection<VehicleVisibilitySetting>(allVehicleNames
             .Select(name => new VehicleVisibilitySetting(name, _hiddenVehicleNames.Contains(name))));
-        _channels = new ObservableCollection<ChartChannelSetting>(channels);
+        var channelList = channels.ToArray();
+        static int PinnedRank(ChartChannelSetting channel) => channel.Name.Equals("Speed", StringComparison.OrdinalIgnoreCase)
+            ? 0
+            : channel.Name.Equals("Delta Time", StringComparison.OrdinalIgnoreCase) ? 1 : 2;
+        _channels = new ObservableCollection<ChartChannelSetting>(channelList
+            .OrderBy(PinnedRank)
+            .ThenBy(channel => PinnedRank(channel) < 2 ? 0 : channel.IsEnabled ? 1 : 2)
+            // Keep the existing order for enabled channels so manual ordering remains useful.
+            .ThenBy(channel => PinnedRank(channel) < 2 || channel.IsEnabled
+                ? Array.IndexOf(channelList, channel)
+                : 0)
+            // Disabled channels start alphabetically the next time Settings is opened.
+            .ThenBy(channel => PinnedRank(channel) < 2 || channel.IsEnabled
+                ? string.Empty
+                : channel.Name, StringComparer.CurrentCultureIgnoreCase));
         _catalogVehicleNames = new HashSet<string>(catalogVehicleNames, StringComparer.CurrentCultureIgnoreCase);
         _aliases = new ObservableCollection<VehicleAliasSetting>(aliases
             .Distinct(StringComparer.OrdinalIgnoreCase)
