@@ -19,6 +19,14 @@
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
           <TextBlock x:Name="SessionCountText" Text="No sessions loaded" Classes="muted" FontSize="11"
                      VerticalAlignment="Center" Margin="0,0,6,0" />
+          <TextBlock Text="Delta smoothing" Classes="muted" FontSize="10" VerticalAlignment="Center" />
+          <ComboBox x:Name="DeltaSmoothingBox" Width="82" SelectedIndex="2"
+                    ToolTip.Tip="Centered moving average applied to the delta graph only">
+            <ComboBoxItem>Off</ComboBoxItem>
+            <ComboBoxItem>5 m</ComboBoxItem>
+            <ComboBoxItem>10 m</ComboBoxItem>
+            <ComboBoxItem>20 m</ComboBoxItem>
+          </ComboBox>
           <ComboBox x:Name="UnitsBox" Width="120" SelectedIndex="0">
             <ComboBoxItem>Metric</ComboBoxItem>
             <ComboBoxItem>Imperial</ComboBoxItem>

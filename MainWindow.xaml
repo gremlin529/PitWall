@@ -164,6 +164,15 @@
                     <TextBlock x:Name="SessionCountText" Text="No sessions loaded"
                                Foreground="{StaticResource MutedBrush}" FontSize="11"
                                VerticalAlignment="Center" Margin="0,0,14,0"/>
+                    <TextBlock Text="Delta smoothing" Foreground="{StaticResource MutedBrush}"
+                               FontSize="10" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <ComboBox x:Name="DeltaSmoothingBox" Width="82" SelectedIndex="2" Margin="0,0,10,0"
+                              ToolTip="Centered moving average applied to the delta graph only">
+                        <ComboBoxItem>Off</ComboBoxItem>
+                        <ComboBoxItem>5 m</ComboBoxItem>
+                        <ComboBoxItem>10 m</ComboBoxItem>
+                        <ComboBoxItem>20 m</ComboBoxItem>
+                    </ComboBox>
                     <Button Content="Open data folder" Click="OpenFolder_Click"/>
                     <Button Content="Import…" Click="Import_Click" Margin="8,0,0,0"
                             ToolTip="Import PitWall packages into the data folder"/>

@@ -589,48 +589,52 @@ internal static partial class TelemetryLoader
 
     public static VehicleCatalog ReadVehicleCatalog(string folder)
     {
-        var filePath = EnumerateFilesRecursively(folder, "autosport-vehicles.json")
+        var filePaths = EnumerateFilesRecursively(folder, "autosport-vehicles.json")
             .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
-            .FirstOrDefault();
-        if (filePath is null)
+            .ToArray();
+        if (filePaths.Length == 0)
         {
             return new VehicleCatalog([], []);
         }
 
-        using var stream = File.OpenRead(filePath);
-        using var document = JsonDocument.Parse(stream);
-        if (document.RootElement.ValueKind != JsonValueKind.Array)
+        var vehicles = new List<VehicleCatalogEntry>();
+        foreach (var filePath in filePaths)
         {
-            throw new InvalidDataException("The autosport-vehicles.json catalog must contain an array.");
+            using var stream = File.OpenRead(filePath);
+            using var document = JsonDocument.Parse(stream);
+            if (document.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                throw new InvalidDataException($"The vehicle catalog {filePath} must contain an array.");
+            }
+
+            vehicles.AddRange(document.RootElement.EnumerateArray()
+                .Where(vehicle => GetString(vehicle, "type").Equals("CAR", StringComparison.OrdinalIgnoreCase))
+                .Select(vehicle =>
+                {
+                    var year = GetNumber(vehicle, "year", 0);
+                    var make = GetString(vehicle, "make");
+                    var model = GetString(vehicle, "model");
+                    var name = string.Join(" ", new[]
+                    {
+                        year > 0 ? year.ToString("0", CultureInfo.InvariantCulture) : "",
+                        make,
+                        model
+                    }.Where(part => !string.IsNullOrWhiteSpace(part)));
+                    var ids = vehicle.ValueKind == JsonValueKind.Object
+                        ? vehicle.EnumerateObject()
+                            .Where(property => IsVehicleIdProperty(property.Name))
+                            .Select(property => property.Value.ValueKind == JsonValueKind.String
+                                ? property.Value.GetString()
+                                : null)
+                            .Where(value => !string.IsNullOrWhiteSpace(value))
+                            .Cast<string>()
+                            .ToArray()
+                        : [];
+                    return new VehicleCatalogEntry(name, GetString(vehicle, "garminGuid"), ids);
+                })
+                .Where(vehicle => !string.IsNullOrWhiteSpace(vehicle.Name)));
         }
 
-        var vehicles = document.RootElement.EnumerateArray()
-            .Where(vehicle => GetString(vehicle, "type").Equals("CAR", StringComparison.OrdinalIgnoreCase))
-            .Select(vehicle =>
-            {
-                var year = GetNumber(vehicle, "year", 0);
-                var make = GetString(vehicle, "make");
-                var model = GetString(vehicle, "model");
-                var name = string.Join(" ", new[]
-                {
-                    year > 0 ? year.ToString("0", CultureInfo.InvariantCulture) : "",
-                    make,
-                    model
-                }.Where(part => !string.IsNullOrWhiteSpace(part)));
-                var ids = vehicle.ValueKind == JsonValueKind.Object
-                    ? vehicle.EnumerateObject()
-                        .Where(property => IsVehicleIdProperty(property.Name))
-                        .Select(property => property.Value.ValueKind == JsonValueKind.String
-                            ? property.Value.GetString()
-                            : null)
-                        .Where(value => !string.IsNullOrWhiteSpace(value))
-                        .Cast<string>()
-                        .ToArray()
-                    : [];
-                return new VehicleCatalogEntry(name, GetString(vehicle, "garminGuid"), ids);
-            })
-            .Where(vehicle => !string.IsNullOrWhiteSpace(vehicle.Name))
-            .ToArray();
         var names = vehicles.Select(vehicle => vehicle.Name)
             .Distinct(StringComparer.CurrentCultureIgnoreCase)
             .OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase)

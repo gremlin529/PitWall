@@ -41,6 +41,13 @@ internal static partial class TelemetryLoader
         ["VertAcc"] = "VBOX_accz"
     };
 
+    // LapTimer uses the standard VBOX channel names with spaces removed.
+    private static readonly Dictionary<string, string> LapTimerColumnNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["longacc"] = "VBOX_accx",
+        ["latacc"] = "VBOX_accy"
+    };
+
     /// <summary>
     /// Reads a Racelogic VBOX .vbo log. Positions are in minutes (longitude positive west) and time is UTC hhmmss.ss;
     /// laps are split on the logger's lap-number channel and in/out laps far from the typical lap are dropped.
@@ -59,15 +66,13 @@ internal static partial class TelemetryLoader
         var comments = ReadVboSection(lines, "comments");
         var isRaceBox = comments.Any(line => line.Contains("RaceBox", StringComparison.OrdinalIgnoreCase)) ||
                         names.Any(name => RaceBoxColumnNames.ContainsKey(name));
-        if (isRaceBox)
-        {
-            names = names
-                .Select(name => RaceBoxColumnNames.TryGetValue(name, out var mapped) &&
-                                !names.Contains(mapped, StringComparer.OrdinalIgnoreCase)
-                    ? mapped
-                    : name)
-                .ToArray();
-        }
+        var columnNames = isRaceBox ? RaceBoxColumnNames : LapTimerColumnNames;
+        names = names
+            .Select(name => columnNames.TryGetValue(name, out var mapped) &&
+                            !names.Contains(mapped, StringComparer.OrdinalIgnoreCase)
+                ? mapped
+                : name)
+            .ToArray();
 
         int Find(string name) => Array.FindIndex(names, candidate => candidate.Equals(name, StringComparison.OrdinalIgnoreCase));
         var timeColumn = Find("time");
@@ -205,9 +210,13 @@ internal static partial class TelemetryLoader
             throw new InvalidDataException($"No usable laps were found in {Path.GetFileName(filePath)}.");
         }
 
+        var sessionData = ReadVboSection(lines, "session data")
+            .Select(line => line.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries))
+            .Where(parts => parts.Length == 2)
+            .ToDictionary(parts => parts[0], parts => parts[1].Trim().Trim('\''), StringComparer.OrdinalIgnoreCase);
         var venue = isRaceBox ? "RaceBox track" : "VBOX track";
-        var driver = string.Empty;
-        var vehicle = string.Empty;
+        var driver = sessionData.GetValueOrDefault("driver", string.Empty);
+        var vehicle = sessionData.GetValueOrDefault("vehicle", string.Empty);
         var startMeters = DistanceBetweenMeters(Latitude(0), Longitude(0), 36.5845, -121.7535);
         var commentVenue = comments
             .Select(line => line.Split(':', 2))
@@ -217,6 +226,12 @@ internal static partial class TelemetryLoader
         if (startMeters < 20_000)
         {
             venue = "WeatherTech Raceway Laguna Seca";
+        }
+        else if (sessionData.TryGetValue("name", out var sessionVenue) && sessionVenue.Length > 0)
+        {
+            venue = sessionVenue.Equals("PacificRaceways", StringComparison.OrdinalIgnoreCase)
+                ? "Pacific Raceways"
+                : CultureInfo.InvariantCulture.TextInfo.ToTitleCase(sessionVenue);
         }
         else if (commentVenue is not null)
         {

@@ -249,7 +249,7 @@ internal sealed class TrackReference
 }
 
 /// <summary>
-/// Puts GPS logger sessions (AiM XRK/XRZ, VBOX) on the Garmin track definition: laps are re-cut where the logger's
+/// Puts GPS logger sessions (AiM XRK/XRZ, TrackAddict CSV, VBOX) on the Garmin track definition: laps are re-cut where the logger's
 /// GPS crosses the Garmin start/finish line and lap distance is the projection onto the Garmin meanline, exactly as
 /// Garmin computes its own laps. (AiM clock time and drift come from GPS satellite time in the XRK reader, not from
 /// Garmin: Garmin session start times are not reliable enough to correct another device's clock against.)

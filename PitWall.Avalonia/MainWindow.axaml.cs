@@ -48,6 +48,14 @@ public sealed partial class MainWindow : Window
     private int _lapGeneration;
     private bool _restoring;
 
+    private double DeltaSmoothingMeters => DeltaSmoothingBox.SelectedIndex switch
+    {
+        1 => 5,
+        2 => 10,
+        3 => 20,
+        _ => 0
+    };
+
     public MainWindow()
     {
         InitializeComponent();
@@ -58,6 +66,7 @@ public sealed partial class MainWindow : Window
         OpenButton.Click += async (_, _) => await PickFolderAsync();
         ImportButton.Click += async (_, _) => await ImportPackagesAsync();
         UpdateButton.Click += (_, _) => OpenUpdatePage();
+        DeltaSmoothingBox.SelectionChanged += (_, _) => RefreshChart();
         UnitsBox.SelectionChanged += (_, _) => OnUnitsChanged();
         Closing += (_, _) =>
         {
@@ -1007,7 +1016,8 @@ public sealed partial class MainWindow : Window
                     charts.Add(new ChartSpec(channel.Key, title, "seconds", true,
                         _primary is null || _reference is null
                             ? []
-                            : [new ChartLine("A − B", DeltaValues(_primary, _reference), Palette.Primary)]));
+                            : [new ChartLine("A − B", DeltaTimeSmoothing.CreateValues(
+                                _primary, _reference, DeltaSmoothingMeters), Palette.Primary)]));
                     break;
                 default:
                     if (channel.Key.StartsWith(ChannelCatalog.AimPrefix, StringComparison.OrdinalIgnoreCase))
@@ -1037,10 +1047,12 @@ public sealed partial class MainWindow : Window
         UpdateLapTypeTag(ReferenceLapTypeText, _referenceLap);
         PrimaryLapDetailsText.Text = _primaryLap is null
             ? string.Empty
-            : $"{_model.GetVehicleName(_primaryLap.Session)}  ·  {_model.GetSessionEdits(_primaryLap.Session).TrackCondition}";
+            : $"{_model.GetVehicleName(_primaryLap.Session)}  ·  {_model.GetSessionEdits(_primaryLap.Session).TrackCondition}\n" +
+              GetSessionSubpath(_primaryLap.Session);
         ReferenceLapDetailsText.Text = _referenceLap is null
             ? "Right-click a lap to set reference"
-            : $"{_model.GetVehicleName(_referenceLap.Session)}  ·  {_model.GetSessionEdits(_referenceLap.Session).TrackCondition}";
+            : $"{_model.GetVehicleName(_referenceLap.Session)}  ·  {_model.GetSessionEdits(_referenceLap.Session).TrackCondition}\n" +
+              GetSessionSubpath(_referenceLap.Session);
         PrimaryLapText.Text = _primaryLap is null
             ? "—"
             : FormatLapSummary(_primaryLap, _primary?.Lap == _primaryLap
@@ -1068,6 +1080,11 @@ public sealed partial class MainWindow : Window
 
         OnCursorChanged(Trace.CursorDistanceM);
     }
+
+    private string GetSessionSubpath(SessionInfo session) =>
+        _dataFolder is not null
+            ? Path.GetRelativePath(_dataFolder, session.FilePath)
+            : Path.GetFileName(session.FilePath);
 
     private string FormatLapSummary(LapInfo lap, double durationSeconds)
     {
@@ -1127,11 +1144,4 @@ public sealed partial class MainWindow : Window
         CursorDistanceText.Text = $"{cursorLabel}{deltaText}";
     }
 
-    private static IReadOnlyList<ChartValue> DeltaValues(SessionTrace primary, SessionTrace reference) =>
-        primary.Points.Select(point => new ChartValue(
-                point.DistanceM,
-                point.DistanceM <= reference.DistanceM
-                    ? (point.TimeMs - TelemetryLoader.InterpolateTimeMs(reference.Points, point.DistanceM)) / 1000d
-                    : double.NaN))
-            .ToArray();
 }

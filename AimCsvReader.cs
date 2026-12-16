@@ -16,10 +16,12 @@ internal static partial class TelemetryLoader
     {
         try
         {
-            using var reader = new StreamReader(path, Encoding.Latin1);
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var reader = new StreamReader(stream, Encoding.Latin1);
             var first = reader.ReadLine();
             return first is not null &&
-                   first.Replace("\"", string.Empty).StartsWith("Format,AIM CSV", StringComparison.OrdinalIgnoreCase);
+                   (first.Replace("\"", string.Empty).StartsWith("Format,AIM CSV", StringComparison.OrdinalIgnoreCase) ||
+                    first.StartsWith("# RaceRender Data: TrackAddict", StringComparison.OrdinalIgnoreCase));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -33,7 +35,12 @@ internal static partial class TelemetryLoader
     /// </summary>
     public static SessionInfo ReadAimCsvSessionInfo(string filePath, Func<string, double>? shiftSecondsForVenue = null)
     {
-        var lines = File.ReadAllLines(filePath, Encoding.Latin1);
+        var lines = ReadAllLinesShared(filePath);
+        if (lines.FirstOrDefault()?.StartsWith("# RaceRender Data: TrackAddict", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            return ReadTrackAddictCsvSessionInfo(filePath, lines);
+        }
+
         var metadata = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var headerIndex = -1;
         for (var index = 0; index < lines.Length; index++)
@@ -239,6 +246,149 @@ internal static partial class TelemetryLoader
             0,
             0,
             new AiMSessionData(driver, vehicle, venue, laps));
+    }
+
+    private static string[] ReadAllLinesShared(string filePath)
+    {
+        using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var reader = new StreamReader(stream, Encoding.Latin1);
+        var lines = new List<string>();
+        while (reader.ReadLine() is { } line)
+        {
+            lines.Add(line);
+        }
+
+        return lines.ToArray();
+    }
+
+    private static SessionInfo ReadTrackAddictCsvSessionInfo(string filePath, string[] lines)
+    {
+        var headerIndex = Array.FindIndex(lines, line => line.StartsWith("\"Time\",", StringComparison.OrdinalIgnoreCase));
+        if (headerIndex < 0)
+            throw new InvalidDataException($"No TrackAddict channel header row was found in {Path.GetFileName(filePath)}.");
+
+        var names = SplitCsvLine(lines[headerIndex]);
+        int Find(string name) => names.FindIndex(value => value.Equals(name, StringComparison.OrdinalIgnoreCase));
+        var timeCol = Find("Time");
+        var utcCol = Find("UTC Time");
+        var lapCol = Find("Lap");
+        var latCol = Find("Latitude");
+        var lonCol = Find("Longitude");
+        var speedCol = Find("Speed (MPH)");
+        var accelXCol = Find("Accel X");
+        var accelYCol = Find("Accel Y");
+        var required = new[] { timeCol, lapCol, latCol, lonCol, speedCol };
+        if (required.Any(column => column < 0))
+            throw new InvalidDataException($"{Path.GetFileName(filePath)} is missing required TrackAddict channels.");
+
+        var rows = new List<double[]>();
+        for (var index = headerIndex + 1; index < lines.Length; index++)
+        {
+            var fields = SplitCsvLine(lines[index]);
+            if (fields.Count < names.Count || !double.TryParse(fields[timeCol], NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+                continue;
+            var row = new double[names.Count];
+            for (var column = 0; column < names.Count; column++)
+                row[column] = double.TryParse(fields[column], NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && double.IsFinite(value)
+                    ? value : double.NaN;
+            if (required.Any(column => !double.IsFinite(row[column])))
+                continue;
+            rows.Add(row);
+        }
+        if (rows.Count < 20)
+            throw new InvalidDataException($"{Path.GetFileName(filePath)} has too few TrackAddict samples.");
+
+        var groups = new List<(int Lap, int Start, int End)>();
+        var groupStart = 0;
+        for (var i = 1; i <= rows.Count; i++)
+        {
+            if (i < rows.Count && rows[i][lapCol] == rows[groupStart][lapCol]) continue;
+            groups.Add(((int)rows[groupStart][lapCol], groupStart, i - 1));
+            groupStart = i;
+        }
+        var originLat = rows.First(row => double.IsFinite(row[latCol]))[latCol];
+        var originLon = rows.First(row => double.IsFinite(row[lonCol]))[lonCol];
+        var timeOrigin = rows[0][timeCol];
+        var speedFactor = 0.44704; // TrackAddict exports speed in MPH.
+        var streamPoints = new TelemetryPoint[rows.Count];
+        var sessionDistance = 0d;
+        for (var index = 0; index < rows.Count; index++)
+        {
+            var row = rows[index];
+            if (index > 0 && double.IsFinite(row[latCol]) && double.IsFinite(row[lonCol]) &&
+                double.IsFinite(rows[index - 1][latCol]) && double.IsFinite(rows[index - 1][lonCol]))
+            {
+                sessionDistance += GpsDistanceMeters(
+                    rows[index - 1][latCol], rows[index - 1][lonCol], row[latCol], row[lonCol]);
+            }
+
+            streamPoints[index] = new TelemetryPoint(
+                sessionDistance,
+                (row[timeCol] - timeOrigin) * 1000,
+                Math.Max(0, row[speedCol] * speedFactor),
+                accelXCol >= 0 ? row[accelXCol] : double.NaN,
+                accelYCol >= 0 ? row[accelYCol] : double.NaN,
+                row[latCol], row[lonCol]);
+        }
+
+        var streamChannelColumns = Enumerable.Range(0, names.Count)
+            .Where(column => column != timeCol && column != utcCol)
+            .Where(column => rows.Any(row => double.IsFinite(row[column]) && row[column] != rows[0][column]))
+            .ToArray();
+        var streamChannels = streamChannelColumns.Select(column => new AiMChannelData(
+            names[column], names[column].Contains("MPH", StringComparison.OrdinalIgnoreCase) ? "mph" : string.Empty,
+            rows.Select((row, index) => new AiMChannelSample(
+                streamPoints[index].TimeMs, row[column])).Where(sample => double.IsFinite(sample.Value)).ToArray()))
+            .ToArray();
+
+        var laps = new List<AiMLapData>();
+        foreach (var (lapNumber, start, end) in groups.Where(group => group.Lap > 0 && group.End - group.Start >= 10))
+        {
+            var lapDistanceStart = streamPoints[start].DistanceM;
+            var lapTimeStart = streamPoints[start].TimeMs;
+            var points = streamPoints[start..(end + 1)].Select(point => point with
+            {
+                DistanceM = point.DistanceM - lapDistanceStart,
+                TimeMs = point.TimeMs - lapTimeStart
+            }).ToArray();
+            var channelCols = Enumerable.Range(0, names.Count).Where(column => column != timeCol && column != utcCol &&
+                rows.Skip(start).Take(end - start + 1).Any(row => double.IsFinite(row[column]))).ToArray();
+            var channels = channelCols.Select(column => new AiMChannelData(names[column],
+                names[column].Contains("MPH", StringComparison.OrdinalIgnoreCase) ? "mph" : string.Empty,
+                Enumerable.Range(start, end - start + 1).Select(row => new AiMChannelSample(
+                    (rows[row][timeCol] - rows[start][timeCol]) * 1000, rows[row][column])).ToArray())).ToArray();
+            laps.Add(new AiMLapData(lapNumber, streamPoints[start].TimeMs,
+                (rows[end][timeCol] - rows[start][timeCol]) * 1000, points, channels));
+        }
+        if (laps.Count == 0)
+            throw new InvalidDataException($"No timed laps were found in {Path.GetFileName(filePath)}.");
+
+        var track = Path.GetFileNameWithoutExtension(filePath).Replace("Log-", string.Empty, StringComparison.OrdinalIgnoreCase);
+        var firstSpace = track.IndexOf(' ');
+        if (firstSpace > 0 && DateTime.TryParseExact(track[..firstSpace], "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+            track = track[(firstSpace + 1)..];
+        track = System.Text.RegularExpressions.Regex.Replace(track, @"\s*-\s*\d+[.:]\d{2}\.\d+.*$", string.Empty).Trim();
+        var utcStart = utcCol >= 0 && double.IsFinite(rows[0][utcCol])
+            ? DateTimeOffset.FromUnixTimeMilliseconds((long)(rows[0][utcCol] * 1000)).UtcDateTime
+            : File.GetLastWriteTimeUtc(filePath);
+        var localStart = TrackTimeZone.ToLocalTime(new DateTimeOffset(DateTime.SpecifyKind(utcStart, DateTimeKind.Utc)),
+            originLat, originLon, TimeSpan.Zero, track);
+        return new SessionInfo(filePath, Path.GetFileName(filePath), ComputeAiMSessionId(filePath), string.Empty, null,
+            originLat, originLon, localStart, rows[^1][timeCol] - timeOrigin, string.Empty, "UNKNOWN", "TrackAddict",
+            null, track, string.Empty, laps.Max(lap => lap.Points[^1].DistanceM), null, 0, 0,
+            new AiMSessionData(string.Empty, string.Empty, track, laps,
+                new AiMSessionStream(streamPoints, streamChannels)));
+    }
+
+    private static double GpsDistanceMeters(double latitude1, double longitude1, double latitude2, double longitude2)
+    {
+        const double earthRadiusM = 6_371_000;
+        var latitudeDelta = (latitude2 - latitude1) * Math.PI / 180;
+        var longitudeDelta = (longitude2 - longitude1) * Math.PI / 180;
+        var a = Math.Pow(Math.Sin(latitudeDelta / 2), 2) +
+                Math.Cos(latitude1 * Math.PI / 180) * Math.Cos(latitude2 * Math.PI / 180) *
+                Math.Pow(Math.Sin(longitudeDelta / 2), 2);
+        return earthRadiusM * 2 * Math.Asin(Math.Min(1, Math.Sqrt(a)));
     }
 
     private sealed record AimCsvSegment(double StartS, double EndS, int? Number);
